@@ -298,8 +298,6 @@ function Resolve-VerifiedExistingAppPublish {
     }
 
     Assert-SafeDirectoryTree -RootPath $stagedPublishRoot
-    Write-Output ("Verified and staged existing app artifact ({0} files, {1}/{2}) into staged-publish." -f `
-        $actualFiles.Count, $DeploymentMode, $Rid)
     return $stagedPublishRoot
 }
 
@@ -539,6 +537,8 @@ if (-not [string]::IsNullOrWhiteSpace($ExistingAppArtifactRoot)) {
         -DeploymentMode $DeploymentMode `
         -ExpectedGitSha $normalizedExpectedGitSha `
         -OutputRootResolved $outputRootResolved
+    Write-Output ("Verified and staged existing app artifact ({0}/{1}) into staged-publish." -f `
+        $DeploymentMode, $Rid)
 }
 else {
     # Keep build artifacts separate from channel-scoped release files so the
