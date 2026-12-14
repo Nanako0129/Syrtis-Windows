@@ -301,9 +301,15 @@ try {
     <DebugType>none</DebugType>
     <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Velopack" Version="1.2.0" />
+  </ItemGroup>
 </Project>
 '@ | Set-Content -LiteralPath (Join-Path $appProjDir "Syrtis.App.csproj") -Encoding utf8
-    'System.Console.WriteLine("syrtis-sign-selftest");' | Set-Content -LiteralPath (Join-Path $appProjDir "Program.cs") -Encoding utf8
+    @'
+Velopack.VelopackApp.Build().Run();
+System.Console.WriteLine("syrtis-sign-selftest");
+'@ | Set-Content -LiteralPath (Join-Path $appProjDir "Program.cs") -Encoding utf8
 
     @'
 <Project Sdk="Microsoft.NET.Sdk">
@@ -442,9 +448,7 @@ try {
     $synthPublish = Join-Path $synthArtifactDir "publish"
     New-Item -ItemType Directory -Path $synthPublish -Force | Out-Null
 
-    Copy-Item -LiteralPath $baseExe -Destination (Join-Path $synthPublish "Syrtis.App.exe") -Force
-    Copy-Item -LiteralPath $baseAppDll -Destination (Join-Path $synthPublish "Syrtis.App.dll") -Force
-    Copy-Item -LiteralPath $baseRuntimeConfig -Destination (Join-Path $synthPublish "Syrtis.App.runtimeconfig.json") -Force
+    Copy-Item -Path (Join-Path $synthAppOut "*") -Destination $synthPublish -Recurse -Force
     Copy-Item -LiteralPath $baseLibDll -Destination (Join-Path $synthPublish "TokenBar.Core.dll") -Force
     Copy-Item -LiteralPath $baseLibDll -Destination (Join-Path $synthPublish "TokenBar.Interop.dll") -Force
     Copy-Item -LiteralPath $baseLibDll -Destination (Join-Path $synthPublish "tb_core_ffi.dll") -Force
