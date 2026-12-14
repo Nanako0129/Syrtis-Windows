@@ -249,7 +249,7 @@ function Assert-SafeRelativePath {
         throw "Relative path must not contain empty path segments: '$RelativePath'"
     }
     if ($RelativePath -cnotmatch '^[A-Za-z0-9._/-]+$') {
-        throw "Relative path contains disallowed characters outside ^[A-Za-z0-9._/-]+$: '$RelativePath'"
+        throw ('Relative path contains disallowed characters outside ^[A-Za-z0-9._/-]+$: ''{0}''' -f $RelativePath)
     }
 
     $segments = $RelativePath -split '/'
@@ -513,7 +513,7 @@ function Get-TrimmedDerSequenceBytes {
     param([Parameter(Mandatory = $true)][byte[]]$RawBytes)
 
     if ($RawBytes.Length -lt 2 -or $RawBytes[0] -ne 0x30) {
-        return $RawBytes
+        return ,$RawBytes
     }
 
     $b1 = [int]$RawBytes[1]
@@ -521,12 +521,12 @@ function Get-TrimmedDerSequenceBytes {
         $totalLen = 2 + $b1
     }
     elseif ($b1 -eq 0x80) {
-        return $RawBytes
+        return ,$RawBytes
     }
     else {
         $lenOctets = $b1 -band 0x7F
         if ($lenOctets -lt 1 -or $lenOctets -gt 4 -or (2 + $lenOctets) -gt $RawBytes.Length) {
-            return $RawBytes
+            return ,$RawBytes
         }
         [int64]$contentLen = 0
         for ($i = 0; $i -lt $lenOctets; $i++) {
@@ -534,18 +534,18 @@ function Get-TrimmedDerSequenceBytes {
         }
         [int64]$totalLen64 = [int64](2 + $lenOctets) + $contentLen
         if ($totalLen64 -le 0 -or $totalLen64 -gt $RawBytes.Length) {
-            return $RawBytes
+            return ,$RawBytes
         }
         $totalLen = [int]$totalLen64
     }
 
     if ($totalLen -eq $RawBytes.Length) {
-        return $RawBytes
+        return ,$RawBytes
     }
 
     $trimmed = [byte[]]::new($totalLen)
     [System.Buffer]::BlockCopy($RawBytes, 0, $trimmed, 0, $totalLen)
-    return $trimmed
+    return ,$trimmed
 }
 
 function Get-EmbeddedPkcs7SignatureInfo {
