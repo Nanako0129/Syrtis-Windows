@@ -254,42 +254,20 @@ function Resolve-VerifiedExistingAppPublish {
 
     $sourcePublishFull = [System.IO.Path]::GetFullPath($sourcePublishRoot).TrimEnd('\', '/')
     $sourcePublishPrefix = $sourcePublishFull + [System.IO.Path]::DirectorySeparatorChar
-    $actualFiles = @(Get-ChildItem -LiteralPath $sourcePublishFull -Recurse -File | Sort-Object FullName)
-    $seenRelPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $sourceFiles = @(Get-ChildItem -LiteralPath $sourcePublishFull -Recurse -File | Sort-Object FullName)
 
-    foreach ($file in $actualFiles) {
-        $rel = $file.FullName.Substring($sourcePublishPrefix.Length).Replace('\', '/')
-        Assert-SafeRelativePath -RelativePath $rel
-        if (-not $expectedMap.ContainsKey($rel)) {
-            throw "Existing publish directory contains unexpected file not listed in evidence.json: '$rel'"
-        }
-
-        $exp = $expectedMap[$rel]
-        if ([int64]$file.Length -ne $exp.Bytes) {
-            throw "Existing publish file size mismatch for '$rel': expected $($exp.Bytes) bytes, got $($file.Length) bytes."
-        }
-        $actualSha = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($actualSha -cne $exp.Sha256Lower) {
-            throw "Existing publish file SHA-256 mismatch for '$rel': expected $($exp.Sha256Lower), got $actualSha."
-        }
-        [void]$seenRelPaths.Add($rel)
-    }
-
-    foreach ($relKey in $expectedMap.Keys) {
-        if (-not $seenRelPaths.Contains($relKey)) {
-            throw "Existing publish directory is missing file listed in evidence.json: '$relKey'"
-        }
-    }
-
-    $exeName = "{0}.App.exe" -f $ExpectedProductName
-    Assert-PeMachineArchitecture -Path (Join-Path $sourcePublishFull $exeName) -Rid $Rid
-    Assert-PeMachineArchitecture -Path (Join-Path $sourcePublishFull "tb_core_ffi.dll") -Rid $Rid
-
+    # Copy into controlled staging first so all byte, SHA-256, and PE-architecture
+    # checks bind directly to the staged copies that signing and packing consume
+    # (eliminates source-to-staging TOCTOU while leaving the input artifact read-only).
     $stagedPublishRoot = Join-Path $OutputRootResolved "staged-publish"
     New-Item -ItemType Directory -Path $stagedPublishRoot -Force | Out-Null
-    foreach ($file in $actualFiles) {
-        $rel = $file.FullName.Substring($sourcePublishPrefix.Length)
-        $dest = Join-Path $stagedPublishRoot $rel
+    foreach ($file in $sourceFiles) {
+        $relNorm = $file.FullName.Substring($sourcePublishPrefix.Length).Replace('\', '/')
+        Assert-SafeRelativePath -RelativePath $relNorm
+        if (-not $expectedMap.ContainsKey($relNorm)) {
+            throw "Existing publish directory contains unexpected file not listed in evidence.json: '$relNorm'"
+        }
+        $dest = Join-Path $stagedPublishRoot ($relNorm.Replace('/', '\'))
         $destDir = Split-Path -Parent $dest
         if (-not (Test-Path -LiteralPath $destDir -PathType Container)) {
             New-Item -ItemType Directory -Path $destDir -Force | Out-Null
@@ -298,6 +276,39 @@ function Resolve-VerifiedExistingAppPublish {
     }
 
     Assert-SafeDirectoryTree -RootPath $stagedPublishRoot
+    $stagedPublishFull = [System.IO.Path]::GetFullPath($stagedPublishRoot).TrimEnd('\', '/')
+    $stagedPublishPrefix = $stagedPublishFull + [System.IO.Path]::DirectorySeparatorChar
+    $stagedFiles = @(Get-ChildItem -LiteralPath $stagedPublishFull -Recurse -File | Sort-Object FullName)
+    $seenRelPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($file in $stagedFiles) {
+        $rel = $file.FullName.Substring($stagedPublishPrefix.Length).Replace('\', '/')
+        Assert-SafeRelativePath -RelativePath $rel
+        if (-not $expectedMap.ContainsKey($rel)) {
+            throw "Staged publish directory contains unexpected file not listed in evidence.json: '$rel'"
+        }
+
+        $exp = $expectedMap[$rel]
+        if ([int64]$file.Length -ne $exp.Bytes) {
+            throw "Staged publish file size mismatch for '$rel': expected $($exp.Bytes) bytes, got $($file.Length) bytes."
+        }
+        $actualSha = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualSha -cne $exp.Sha256Lower) {
+            throw "Staged publish file SHA-256 mismatch for '$rel': expected $($exp.Sha256Lower), got $actualSha."
+        }
+        [void]$seenRelPaths.Add($rel)
+    }
+
+    foreach ($relKey in $expectedMap.Keys) {
+        if (-not $seenRelPaths.Contains($relKey)) {
+            throw "Staged publish directory is missing file listed in evidence.json: '$relKey'"
+        }
+    }
+
+    $exeName = "{0}.App.exe" -f $ExpectedProductName
+    Assert-PeMachineArchitecture -Path (Join-Path $stagedPublishFull $exeName) -Rid $Rid
+    Assert-PeMachineArchitecture -Path (Join-Path $stagedPublishFull "tb_core_ffi.dll") -Rid $Rid
+
     return $stagedPublishRoot
 }
 
@@ -544,12 +555,38 @@ else {
     # Keep build artifacts separate from channel-scoped release files so the
     # publish directory passed to vpk remains the one verified by the build step.
     $buildOutputRoot = Join-Path $outputRootResolved "app-artifact"
-    # Called directly rather than through Invoke-Captured: that helper exists for
-    # native commands and checks $LASTEXITCODE, which a PowerShell script does not
-    # set. Splatting an argument array at a script also binds "-Rid" positionally
-    # instead of as a parameter name. This script throws on failure and
-    # $ErrorActionPreference is Stop, so a failure propagates on its own.
-    & $buildScript -Rid $Rid -OutputRoot $buildOutputRoot -DeploymentMode $DeploymentMode
+    if ($RequireSigned) {
+        # Isolate build-app-artifact.ps1 (Cargo/MSBuild) from any WIN_SIGN_* env vars.
+        $pwshCmd = Get-Command "pwsh" -ErrorAction SilentlyContinue
+        if ($null -eq $pwshCmd -or [string]::IsNullOrWhiteSpace($pwshCmd.Source)) {
+            throw "Unable to locate 'pwsh' on PATH."
+        }
+        $buildRes = Invoke-NativeProcessCaptured `
+            -FileName $pwshCmd.Source `
+            -Arguments @(
+                "-NoProfile", "-NonInteractive", "-File", $buildScript,
+                "-Rid", $Rid, "-OutputRoot", $buildOutputRoot, "-DeploymentMode", $DeploymentMode
+            ) `
+            -WorkingDirectory $repoRoot `
+            -ScrubEnvPrefixes @("WIN_SIGN_")
+        $safeBuildOut = Protect-SanitizedErrorMessage -Message $buildRes.StdOut
+        $safeBuildErr = Protect-SanitizedErrorMessage -Message $buildRes.StdErr
+        if (-not [string]::IsNullOrWhiteSpace($safeBuildOut)) {
+            Write-Output $safeBuildOut.TrimEnd()
+        }
+        if ($buildRes.ExitCode -ne 0) {
+            $detail = if (-not [string]::IsNullOrWhiteSpace($safeBuildErr)) { $safeBuildErr.Trim() } else { $safeBuildOut.Trim() }
+            throw ("App artifact build failed (exit code {0}): {1}" -f $buildRes.ExitCode, $detail)
+        }
+    }
+    else {
+        # Called directly rather than through Invoke-Captured: that helper exists for
+        # native commands and checks $LASTEXITCODE, which a PowerShell script does not
+        # set. Splatting an argument array at a script also binds "-Rid" positionally
+        # instead of as a parameter name. This script throws on failure and
+        # $ErrorActionPreference is Stop, so a failure propagates on its own.
+        & $buildScript -Rid $Rid -OutputRoot $buildOutputRoot -DeploymentMode $DeploymentMode
+    }
 
     $publishRoot = Join-Path $buildOutputRoot (Join-Path $artifactName "publish")
     if (-not (Test-Path -LiteralPath $publishRoot -PathType Container)) {
@@ -582,34 +619,61 @@ if ($RequireSigned) {
             Where-Object { $_.Extension -ieq ".exe" -or $_.Extension -ieq ".dll" } |
             Sort-Object FullName
     )
-    $layer1aToSign = [System.Collections.Generic.List[string]]::new()
+    $layer1aUnsigned = [System.Collections.Generic.List[string]]::new()
+    $layer1aReplace = [System.Collections.Generic.List[string]]::new()
     $layer1aPreserved = [System.Collections.Generic.List[string]]::new()
     foreach ($pe in $peFiles) {
         if (Test-MandatoryOurCertTarget -FilePath $pe.FullName -SetupFileName $expectedSetupName) {
-            [void]$layer1aToSign.Add($pe.FullName)
+            if (Test-HasEmbeddedPeCertificateTable -FilePath $pe.FullName) {
+                [void]$layer1aReplace.Add($pe.FullName)
+            }
+            else {
+                [void]$layer1aUnsigned.Add($pe.FullName)
+            }
         }
         elseif (Test-PreservedVendorDllSignature -FilePath $pe.FullName -SetupFileName $expectedSetupName) {
             [void]$layer1aPreserved.Add($pe.Name)
         }
         else {
-            [void]$layer1aToSign.Add($pe.FullName)
+            if (Test-HasEmbeddedPeCertificateTable -FilePath $pe.FullName) {
+                [void]$layer1aReplace.Add($pe.FullName)
+            }
+            else {
+                [void]$layer1aUnsigned.Add($pe.FullName)
+            }
         }
     }
+
+    $layer1aToSign = [System.Collections.Generic.List[string]]::new()
+    foreach ($p in $layer1aUnsigned) { [void]$layer1aToSign.Add($p) }
+    foreach ($p in $layer1aReplace) { [void]$layer1aToSign.Add($p) }
 
     if ($layer1aToSign.Count -lt 1) {
         throw "Layer 1a found no PE binaries to sign under $publishRoot."
     }
 
-    Write-Output ("Layer 1a: signing {0} PE file(s) with {1}, preserving {2} vendor-signed DLL(s)." -f `
-        $layer1aToSign.Count, $SignProvider, $layer1aPreserved.Count)
+    Write-Output ("Layer 1a: signing {0} PE file(s) ({1} unsigned, {2} replace) with {3}, preserving {4} vendor-signed DLL(s)." -f `
+        $layer1aToSign.Count, $layer1aUnsigned.Count, $layer1aReplace.Count, $SignProvider, $layer1aPreserved.Count)
 
-    Invoke-AuthenticodeSignBatch `
-        -Provider $SignProvider `
-        -FilePaths @($layer1aToSign) `
-        -ExpectedCertSha1 $normalizedCertSha1 `
-        -JsignJar $JsignJar `
-        -JsignCacheDir $JsignCacheDir `
-        -TsaUrls $normalizedTsaUrls
+    if ($layer1aUnsigned.Count -gt 0) {
+        Invoke-AuthenticodeSignBatch `
+            -Provider $SignProvider `
+            -FilePaths @($layer1aUnsigned) `
+            -ExpectedCertSha1 $normalizedCertSha1 `
+            -JsignJar $JsignJar `
+            -JsignCacheDir $JsignCacheDir `
+            -TsaUrls $normalizedTsaUrls
+    }
+    if ($layer1aReplace.Count -gt 0) {
+        Invoke-AuthenticodeSignBatch `
+            -Provider $SignProvider `
+            -FilePaths @($layer1aReplace) `
+            -ExpectedCertSha1 $normalizedCertSha1 `
+            -JsignJar $JsignJar `
+            -JsignCacheDir $JsignCacheDir `
+            -TsaUrls $normalizedTsaUrls `
+            -Replace
+    }
 
     foreach ($signedFile in $layer1aToSign) {
         Assert-AuthenticodeSignedFile `
@@ -656,9 +720,10 @@ else {
 Push-Location $repoRoot
 try {
     if (-not $SkipToolRestore) {
-        Invoke-Captured -Command "dotnet" -Arguments @(
-            "tool", "restore"
-        ) -FailureMessage "Local .NET tool restore failed"
+        Invoke-DotnetScrubbed `
+            -Arguments @("tool", "restore") `
+            -WorkingDirectory $repoRoot `
+            -FailureMessage "Local .NET tool restore failed"
     }
 
     $vpkArgs = @(

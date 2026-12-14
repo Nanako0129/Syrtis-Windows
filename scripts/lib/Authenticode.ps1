@@ -1288,7 +1288,9 @@ function Assert-VelopackReleaseSignatures {
                     -FilePath $destPath `
                     -ExpectedCertSha1 $certSha1 `
                     -Label "nupkg mandatory $entryFullName"
-                [void]$seenMandatory.Add($leafName)
+                if ([string]::Equals($entryFullName, ("lib/app/{0}" -f $leafName), [System.StringComparison]::OrdinalIgnoreCase)) {
+                    [void]$seenMandatory.Add($entryFullName)
+                }
                 $ourCertCount++
             }
             else {
@@ -1316,12 +1318,13 @@ function Assert-VelopackReleaseSignatures {
 
         $missingMandatory = [System.Collections.Generic.List[string]]::new()
         foreach ($req in (Get-MandatoryNupkgBinaryNames)) {
-            if (-not $seenMandatory.Contains($req)) {
-                [void]$missingMandatory.Add($req)
+            $expectedInstallEntry = "lib/app/{0}" -f $req
+            if (-not $seenMandatory.Contains($expectedInstallEntry)) {
+                [void]$missingMandatory.Add($expectedInstallEntry)
             }
         }
         if ($missingMandatory.Count -gt 0) {
-            throw ("Nupkg '{0}' is missing required mandatory signed PE target(s): {1}" -f `
+            throw ("Nupkg '{0}' is missing required mandatory signed PE target(s) at install path: {1}" -f `
                 $nupkgName, ($missingMandatory -join ", "))
         }
 
