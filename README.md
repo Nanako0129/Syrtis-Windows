@@ -1,5 +1,17 @@
 # Syrtis
 
+> [!IMPORTANT]
+> **Syrtis for Windows has moved to [Nanako0129/syrtis](https://github.com/Nanako0129/syrtis).** Since 3.0.0 the Mac and Windows apps share one repository and one version number. Downloads, release notes, issues and pull requests are there.
+>
+> Installed copies move over by themselves with the update to 3.0.0. If you installed with Scoop, switch the bucket once:
+>
+> ```powershell
+> scoop bucket rm syrtis
+> scoop bucket add syrtis https://github.com/Nanako0129/syrtis
+> ```
+>
+> This repository stays so that older links and installed versions keep working. It gets no further releases after 3.0.0.
+
 Windows port of [Syrtis](https://github.com/Nanako0129/syrtis) — the
 menu-bar/tray AI coding-agent token-usage monitor. Same Rust parsing core,
 a native WinUI 3 shell.
@@ -8,11 +20,6 @@ Both builds are called Syrtis; the macOS one was named TokenBar until version
 2.0. Solution and namespace identifiers here remain `TokenBar.*` — they are
 internal, and the Velopack package id `Nyanako.Syrtis` is deliberately
 independent of them so a rename cannot move an installed app.
-
-> **Status: [`v1.6.1`](https://github.com/Nanako0129/Syrtis-Windows/releases/tag/v1.6.1) is the
-> latest release.** See the [release list](https://github.com/Nanako0129/Syrtis-Windows/releases)
-> for history, [`docs/release-velopack.md`](docs/release-velopack.md) for the current packaging
-> contract, and [`docs/release.md`](docs/release.md) for the earlier portable one.
 
 ## Features
 
@@ -52,7 +59,7 @@ channel/package-identity contract.
 **Scoop**, from this repository's own bucket:
 
 ```powershell
-scoop bucket add syrtis https://github.com/Nanako0129/Syrtis-Windows
+scoop bucket add syrtis https://github.com/Nanako0129/syrtis
 scoop install syrtis
 ```
 
